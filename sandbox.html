@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #fff;
+        }
+
+        .rr-player {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        .error {
+            padding: 20px;
+            color: red;
+            font-family: sans-serif;
+        }
+    </style>
+    <link rel="stylesheet" href="lib/rrweb.min.css" onerror="console.error('Failed to load CSS')" />
+</head>
+
+<body>
+    <div id="player"></div>
+
+    <!-- Use local source -->
+    <script src="lib/rrweb.min.js"
+        onerror="window.parent.postMessage({type: 'ERROR', message: 'Failed to load rrweb.min.js'}, '*')"></script>
+    <script>
+        console.log("🥪 Sandbox loaded");
+
+        // Monkey-patch scrollTo
+        try {
+            window.scrollTo = () => { };
+            Element.prototype.scrollTo = () => { };
+        } catch (e) {
+            console.warn("Failed to patch scrollTo", e);
+        }
+
+        // Notify parent we are ready
+        if (window.rrweb) {
+            console.log("✅ rrweb available, sending READY");
+            window.parent.postMessage({ type: 'SANDBOX_READY' }, '*');
+        } else {
+            console.error("❌ rrweb NOT defined after script load");
+            window.parent.postMessage({ type: 'ERROR', message: 'rrweb not defined' }, '*');
+        }
+
+        window.addEventListener('message', (event) => {
+            const data = event.data;
+            console.log("🥪 Sandbox got message:", data.type);
+
+            if (data.type === 'PLAY_SESSION' && data.events) {
+                if (!window.rrweb) {
+                    document.body.innerHTML = "<div class='error'><h3>Error</h3><p>rrweb library not loaded</p></div>";
+                    return;
+                }
+
+                const rawEvents = data.events;
+                const rrEvents = rawEvents
+                    .filter(e => e && e.source === 'rrweb' && e.data)
+                    .map(e => e.data);
+
+                const customEvents = rawEvents.filter(e => e && e.source === 'custom');
+
+                if (rrEvents.length < 2) {
+                    document.body.innerHTML = "<div class='error'><h3>Not enough events</h3></div>";
+                    return;
+                }
+
+                rrEvents.sort((a, b) => a.timestamp - b.timestamp);
+                const snapshotIndex = rrEvents.findIndex(e => e.type === 2);
+                const playableEvents = snapshotIndex > 0 ? rrEvents.slice(snapshotIndex) : rrEvents;
+
+                // Tab Switch Notification
+                const notification = document.createElement('div');
+                notification.style.cssText = `
+                position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+                background: rgba(0,0,0,0.8); color: white; padding: 10px 20px;
+                border-radius: 5px; font-family: sans-serif; font-size: 14px;
+                pointer-events: none; opacity: 0; transition: opacity 0.3s; z-index: 9999;
+            `;
+                document.body.appendChild(notification);
+
+                setTimeout(() => {
+                    try {
+                        const replayer = new rrweb.Replayer(playableEvents, {
+                            root: document.getElementById('player'),
+                            mouseTail: false,
+                            triggerFocus: false,
+                            insertStyleRules: [],
+                            useVirtualDom: true,
+                        });
+
+                        replayer.play();
+
+                        // Tab switch monitoring
+                        let lastIdx = -1;
+                        setInterval(() => {
+                            const currentTime = replayer.getCurrentTime();
+                            const absoluteTime = (playableEvents[0]?.timestamp || 0) + currentTime;
+
+                            customEvents.forEach((e, i) => {
+                                if (e.type === 'tab_switch' && i > lastIdx) {
+                                    if (e.timestamp <= absoluteTime) {
+                                        notification.innerText = `Switched to: ${e.data?.title || 'Unknown Tab'}`;
+                                        notification.style.opacity = '1';
+                                        setTimeout(() => { notification.style.opacity = '0'; }, 3000);
+                                        lastIdx = i;
+                                    }
+                                }
+                            });
+                        }, 200);
+
+                    } catch (err) {
+                        console.error("Replayer error:", err);
+                        document.body.innerHTML = `<div class='error'><h3>Error</h3><p>${err.message}</p></div>`;
+                    }
+                }, 100);
+            }
+        });
+    </script>
+</body>
+
+</html>
